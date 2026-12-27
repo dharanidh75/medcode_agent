@@ -1,0 +1,69 @@
+from typing import Annotated
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, UploadFile, Query
+from fastapi.concurrency import run_in_threadpool
+from .services import CodingService
+from .schemas import SubmitRequest, Review
+from .documents import extract_document
+from .errors import ServiceError
+from .config import settings
+
+router = APIRouter()
+
+
+def service(request: Request):
+    return request.app.state.service
+
+
+Service = Annotated[CodingService, Depends(service)]
+
+
+@router.get("/health")
+async def health_check():
+    return {"status": "ok", "service": "backend"}
+
+
+async def enqueue(coding, tasks, text, name=None):
+    rid = await coding.submit(text, name)
+    tasks.add_task(coding.process, rid, text)
+    return {"request_id": rid, "status": "pending"}
+
+
+@router.post("/process")
+async def submit_process(
+    request: SubmitRequest, background_tasks: BackgroundTasks, coding: Service
+):
+    return await enqueue(coding, background_tasks, request.raw_text)
+
+
+@router.post("/upload")
+async def submit_upload(
+    background_tasks: BackgroundTasks, file: UploadFile, coding: Service
+):
+    content = await file.read(settings.max_bytes + 1)
+    if len(content) > settings.max_bytes:
+        raise ServiceError(413, "Upload too large")
+    name = (file.filename or "").replace("\\", "/").split("/")[-1]
+    text = await run_in_threadpool(extract_document, content, name)
+    return await enqueue(coding, background_tasks, text, name)
+
+
+@router.get("/requests")
+async def get_requests(
+    coding: Service, status: str | None = None, limit: int = Query(50, ge=1, le=500)
+):
+    return await coding.recent(status, limit)
+
+
+@router.get("/requests/{request_id}")
+async def get_request(request_id: str, coding: Service):
+    return await coding.get(request_id)
+
+
+@router.get("/corrections/reviewed-ids")
+async def get_reviewed_ids(coding: Service):
+    return await coding.reviewed_ids()
+
+
+@router.post("/requests/{request_id}/corrections")
+async def save_corrections(request_id: str, payload: list[Review], coding: Service):
+    return await coding.review(request_id, payload)

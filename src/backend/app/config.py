@@ -1,0 +1,28 @@
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+
+
+@dataclass(frozen=True)
+class Settings:
+    database: str = os.getenv("SUPABASE_URL", "").rstrip("/")
+    key: str = field(default=os.getenv("SUPABASE_KEY", ""), repr=False)
+    model_url: str = os.getenv("LOCAL_MODEL_SERVICE_URL", "").rstrip("/")
+    groq_key: str = field(default=os.getenv("GROQ_API_KEY", ""), repr=False)
+    model: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    origins: tuple[str, ...] = tuple(
+        x.strip().rstrip("/")
+        for x in os.getenv(
+            "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+        ).split(",")
+        if x.strip() and x.strip() != "*"
+    )
+    max_bytes: int = 10 * 1024 * 1024
+    max_pages: int = 40
+    max_chars: int = 80000
+
+
+settings = Settings()

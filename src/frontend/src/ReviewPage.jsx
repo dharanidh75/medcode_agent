@@ -1,3 +1,5 @@
+import { highlightParts, draftCodes } from './review.mjs';
+import { backendUrl } from './api.js';
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { supabase } from './supabaseClient';
@@ -18,7 +20,6 @@ export default function ReviewPage() {
   useEffect(() => {
     const fetchRequest = async () => {
       try {
-        const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000';
         const response = await fetch(`${backendUrl}/requests/${requestId}`);
         if (!response.ok) throw new Error('Request not found');
         
@@ -58,7 +59,6 @@ export default function ReviewPage() {
     setSaveError(null);
     
     try {
-      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000';
       const response = await fetch(`${backendUrl}/requests/${requestId}/corrections`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -102,14 +102,8 @@ export default function ReviewPage() {
   const handleCopyAll = () => {
     if (!localResults.length) return;
     
-    const lines = localResults.map((res) => {
-      const category = res.category.toUpperCase();
-      const code = res.status === 'corrected' ? res.corrected_code : res.matched_code;
-      return `${category}: ${res.concept}\nFinal Code: ${code}\n---`;
-    });
-    
-    const textToCopy = lines.join('\n');
-    
+    const textToCopy = draftCodes(localResults);
+
     navigator.clipboard.writeText(textToCopy).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
@@ -119,15 +113,10 @@ export default function ReviewPage() {
   const renderHighlightedText = () => {
     if (!request || !request.raw_input) return null;
     
-    let text = request.raw_input;
-    localResults.forEach(res => {
-      const span = res.source_span;
-      if (span && span.trim().length > 3) {
-        text = text.replace(span, `<mark class="highlight">${span}</mark>`);
-      }
-    });
-    
-    return <div dangerouslySetInnerHTML={{ __html: text }} />;
+    const parts = highlightParts(request.raw_input, localResults);
+    return <div>{parts.map(({text, marked}, index) =>
+      marked ? <mark className="highlight" key={index}>{text}</mark> : text
+    )}</div>;
   };
 
   if (loading) return <div className="page-container"><p>Loading request details...</p></div>;
@@ -263,10 +252,10 @@ export default function ReviewPage() {
       <div className="form-actions" style={{ marginTop: '1rem', display: 'flex', gap: '1rem' }}>
         <button className="btn-secondary" onClick={handleCopyAll} type="button">
           {copied ? <Check size={16} /> : <Copy size={16} />}
-          {copied ? 'Copied!' : 'Copy All Codes'}
+          {copied ? 'Copied!' : 'Copy Review Draft'}
         </button>
         <button className="btn-primary" onClick={handleSave} disabled={saving}>
-          {saving ? 'Saving...' : 'Save & Submit Codes'}
+          {saving ? 'Saving...' : 'Save Review'}
         </button>
       </div>
     </div>

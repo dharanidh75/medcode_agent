@@ -1,3 +1,4 @@
+import { backendUrl } from './api.js';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from './supabaseClient';
@@ -20,7 +21,6 @@ export default function ProcessedPage() {
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000';
         
         // Fetch done requests
         const reqRes = await fetch(`${backendUrl}/requests?status=done`);

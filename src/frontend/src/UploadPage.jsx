@@ -1,3 +1,4 @@
+import { backendUrl } from './api.js';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from './supabaseClient';
@@ -17,7 +18,7 @@ import {
 //   source_span, matched_code, matched_description }], error_message, created_at
 // This page listens for those row changes over Supabase realtime.
 
-const ACCEPTED = 'image/*,.pdf,.doc,.docx,.txt';
+const ACCEPTED = '.jpg,.jpeg,.webp,.png,.pdf,.txt,.md,.csv';
 
 const STATUS_META = {
   uploading: { label: 'Uploading', icon: Loader2, spin: true, cls: 'pending' },
@@ -66,7 +67,6 @@ export default function UploadPage() {
     // Fetch all uploads from the backend database on mount
     const fetchRecentQueue = async () => {
       try {
-        const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000';
         const response = await fetch(`${backendUrl}/requests`);
         if (!response.ok) throw new Error('Failed to fetch');
         
@@ -103,7 +103,6 @@ export default function UploadPage() {
     ]);
 
     try {
-      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000';
       const body = new FormData();
       body.append('file', file);
 
