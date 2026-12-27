@@ -1,0 +1,8 @@
+.session-gate { display: grid; min-height: 100dvh; place-items: center; background: var(--brand-50); padding: 20px; }
+.session-gate form { width: min(100%, 410px); background: white; display: grid; gap: 20px; border: 1px solid var(--brand-100); border-radius: 18px; padding: clamp(22px, 5vw, 38px); box-shadow: 0 12px 48px #0b3d3a10; }
+.session-gate strong { display: flex; gap: 8px; color: var(--brand-700); align-items: center; }
+.session-gate h1 { font-size: 23px; line-height: 1.25; }
+.session-gate label { display: grid; gap: 6px; font-weight: 600; }
+.session-gate input { min-width: 0; font: inherit; font-weight: 400; padding: 12px; border: 1px solid #a9c2be; border-radius: 8px; outline-color: var(--brand-700); }
+.session-gate [role=alert] { color: #962b31; }
+.session-gate small { color: var(--color-text-body); }

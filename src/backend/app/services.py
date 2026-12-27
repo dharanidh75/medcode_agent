@@ -77,8 +77,11 @@ class CodingService:
             except Exception as error:
                 log.error("failure_record_failed type=%s", type(error).__name__)
 
-    async def review(self, rid, payload):
+    async def review(self, rid, payload, review_version=None):
         current = await self.repo.get(rid)
+        version = current["review_version"]
+        if review_version is not None and review_version != version:
+            raise ServiceError(409, "Review changed. Reload before saving")
         rows = current.get("results") or []
         if current["status"] != "done" or len(rows) != len(payload):
             raise ServiceError(409, "Reload the completed request")
@@ -102,5 +105,5 @@ class CodingService:
                         "coder_corrected_code": code,
                     }
                 )
-        count = await self.repo.save(rid, rows, corrections)
+        count = await self.repo.save(rid, rows, corrections, version)
         return {"status": "success", "inserted": count}

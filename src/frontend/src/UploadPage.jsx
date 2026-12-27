@@ -1,4 +1,4 @@
-import { backendUrl } from './api.js';
+import { apiFetch } from './api.js';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from './supabaseClient';
@@ -57,7 +57,7 @@ function splitResults(results) {
   return { diagnoses, procedures };
 }
 
-export default function UploadPage() {
+export default function UploadPage({ owner }) {
   const fileInputRef = useRef(null);
   const [isDragging, setIsDragging] = useState(false);
   const [staged, setStaged] = useState([]); // files attached but not yet submitted
@@ -67,7 +67,7 @@ export default function UploadPage() {
     // Fetch all uploads from the backend database on mount
     const fetchRecentQueue = async () => {
       try {
-        const response = await fetch(`${backendUrl}/requests`);
+        const response = await apiFetch(`/requests`);
         if (!response.ok) throw new Error('Failed to fetch');
         
         const data = await response.json();
@@ -106,7 +106,7 @@ export default function UploadPage() {
       const body = new FormData();
       body.append('file', file);
 
-      const response = await fetch(`${backendUrl}/upload`, {
+      const response = await apiFetch(`/upload`, {
         method: 'POST',
         body,
       });
@@ -179,7 +179,7 @@ export default function UploadPage() {
   // Subscribe to real-time updates via Supabase
   useEffect(() => {
     const channel = supabase.channel('upload-queue-changes')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'requests' }, (payload) => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'requests', filter: `owner_id=eq.${owner}` }, (payload) => {
         const freshRow = payload.new;
         if (!freshRow || !freshRow.request_id) return;
 
@@ -230,7 +230,7 @@ export default function UploadPage() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [owner]);
 
   const activeCount = queue.filter((q) => ['uploading', 'pending', 'processing'].includes(q.status)).length;
 

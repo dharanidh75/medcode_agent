@@ -1,5 +1,5 @@
 import { highlightParts, draftCodes } from './review.mjs';
-import { backendUrl } from './api.js';
+import { apiFetch } from './api.js';
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { supabase } from './supabaseClient';
@@ -20,7 +20,7 @@ export default function ReviewPage() {
   useEffect(() => {
     const fetchRequest = async () => {
       try {
-        const response = await fetch(`${backendUrl}/requests/${requestId}`);
+        const response = await apiFetch(`/requests/${requestId}`);
         if (!response.ok) throw new Error('Request not found');
         
         const data = await response.json();
@@ -40,6 +40,10 @@ export default function ReviewPage() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'requests', filter: `request_id=eq.${requestId}` }, (payload) => {
         const freshRow = payload.new;
         if (!freshRow) return;
+        if (freshRow.review_version > 0) {
+          setSaveError('This review has changed. Reload before saving.');
+          return;
+        }
         
         setRequest(freshRow);
         if (freshRow.results) {
@@ -59,12 +63,13 @@ export default function ReviewPage() {
     setSaveError(null);
     
     try {
-      const response = await fetch(`${backendUrl}/requests/${requestId}/corrections`, {
+      const response = await apiFetch(`/requests/${requestId}/corrections`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Review-Version': String(request.review_version) },
         body: JSON.stringify(localResults)
       });
       
+      if (response.status === 409) throw new Error('This review has changed. Reload before saving.');
       if (!response.ok) throw new Error('Failed to save');
       
       // Navigate immediately without the blocking alert
@@ -198,6 +203,12 @@ export default function ReviewPage() {
                       {res.status === 'corrected' ? res.corrected_code : res.matched_code}
                     </span>
                     
+                    {res.status === 'approved' && <button type="button" className="btn-secondary btn-small" onClick={() => handleUndo(i)}>Undo approval</button>}
+                    {res.status === 'unreviewed' && (
+                      <button type="button" className="btn-secondary btn-small"
+                        onClick={() => setLocalResults(rows => rows.map((row, index) =>
+                          index === i ? { ...row, status: 'approved' } : row))}>Approve</button>
+                    )}
                     {res.status === 'unreviewed' && (
                       <button 
                         className="btn-secondary btn-small" 

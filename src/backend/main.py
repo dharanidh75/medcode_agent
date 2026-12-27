@@ -16,8 +16,11 @@ from app.services import CodingService
 @asynccontextmanager
 async def lifespan(app):
     async with httpx.AsyncClient(timeout=30) as client:
-        app.state.service = CodingService(
-            RequestRepository(client, settings), Providers(client, settings)
+        app.state.config = settings
+        app.state.http = client
+        providers = Providers(client, settings)
+        app.state.build_service = lambda owner: CodingService(
+            RequestRepository(client, settings, owner), providers
         )
         yield
 
@@ -28,14 +31,18 @@ app.add_middleware(
     allow_origins=list(settings.origins),
     allow_credentials=True,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_headers=["Content-Type", "Authorization", "X-Review-Version"],
 )
 app.include_router(router)
 
 
 @app.exception_handler(ServiceError)
 async def expected(request, exc):
-    return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+    return JSONResponse(
+        {"detail": str(exc)},
+        status_code=exc.status,
+        headers={"WWW-Authenticate": "Bearer"} if exc.status == 401 else {},
+    )
 
 
 @app.exception_handler(RequestValidationError)

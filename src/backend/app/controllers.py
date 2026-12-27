@@ -1,6 +1,15 @@
 from typing import Annotated
-from fastapi import APIRouter, BackgroundTasks, Depends, Request, UploadFile, Query
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    Request,
+    UploadFile,
+    Query,
+    Header,
+)
 from fastapi.concurrency import run_in_threadpool
+from .auth import current_owner
 from .services import CodingService
 from .schemas import SubmitRequest, Review
 from .documents import extract_document
@@ -10,8 +19,8 @@ from .config import settings
 router = APIRouter()
 
 
-def service(request: Request):
-    return request.app.state.service
+async def service(request: Request, owner: str = Depends(current_owner)):
+    return request.app.state.build_service(owner)
 
 
 Service = Annotated[CodingService, Depends(service)]
@@ -65,5 +74,10 @@ async def get_reviewed_ids(coding: Service):
 
 
 @router.post("/requests/{request_id}/corrections")
-async def save_corrections(request_id: str, payload: list[Review], coding: Service):
-    return await coding.review(request_id, payload)
+async def save_corrections(
+    request_id: str,
+    payload: list[Review],
+    coding: Service,
+    review_version: int | None = Header(None, alias="X-Review-Version", ge=0),
+):
+    return await coding.review(request_id, payload, review_version)

@@ -34,7 +34,8 @@ class Workflow(TestCase):
             groq_key="fixture",
         )
         self.coding = CodingService(
-            RequestRepository(self.http, self.config), Providers(self.http, self.config)
+            RequestRepository(self.http, self.config, "fixture"),
+            Providers(self.http, self.config),
         )
         app.dependency_overrides[service] = lambda: self.coding
         self.addCleanup(app.dependency_overrides.clear)
@@ -65,14 +66,14 @@ class Workflow(TestCase):
             ]
         elif path == "/rest/v1/requests":
             if request.method == "POST":
-                self.row = dict(body, request_id="one")
+                self.row = dict(body, request_id="one", review_version=0)
             if request.method == "PATCH":
                 self.row.update(body)
             result = [self.row] if self.row else []
-        elif path == "/rest/v1/corrections":
-            if request.method == "POST":
-                self.corrections.extend(body)
-            result = self.corrections
+        elif path == "/rest/v1/rpc/medcode_review":
+            self.corrections.extend(body["p_changes"])
+            self.row.update(results=body["p_results"], review_version=1)
+            result = len(body["p_changes"])
         else:
             raise AssertionError(path)
         return httpx.Response(200, json=result)

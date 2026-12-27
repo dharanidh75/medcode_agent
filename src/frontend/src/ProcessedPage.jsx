@@ -1,4 +1,4 @@
-import { backendUrl } from './api.js';
+import { apiFetch } from './api.js';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from './supabaseClient';
@@ -12,9 +12,9 @@ function formatDate(iso) {
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-export default function ProcessedPage() {
+export default function ProcessedPage({ owner }) {
   const [requests, setRequests] = useState([]);
-  const [reviewedIds, setReviewedIds] = useState(new Set());
+
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
 
@@ -23,18 +23,12 @@ export default function ProcessedPage() {
       try {
         
         // Fetch done requests
-        const reqRes = await fetch(`${backendUrl}/requests?status=done`);
+        const reqRes = await apiFetch(`/requests?status=done`);
         if (reqRes.ok) {
           const reqData = await reqRes.json();
           setRequests(reqData);
         }
 
-        // Fetch reviewed status
-        const corRes = await fetch(`${backendUrl}/corrections/reviewed-ids`);
-        if (corRes.ok) {
-          const corData = await corRes.json();
-          setReviewedIds(new Set(corData.reviewed_ids));
-        }
       } catch (err) {
         console.error("Error fetching processed data:", err);
       } finally {
@@ -46,7 +40,7 @@ export default function ProcessedPage() {
 
     // Subscribe to real-time updates via Supabase
     const channel = supabase.channel('processed-queue-changes')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'requests' }, (payload) => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'requests', filter: `owner_id=eq.${owner}` }, (payload) => {
         const freshRow = payload.new;
         if (!freshRow || freshRow.status !== 'done') return;
         
@@ -55,7 +49,7 @@ export default function ProcessedPage() {
           if (!existingIds.has(freshRow.request_id)) {
             return [freshRow, ...prev].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
           }
-          return prev;
+          return prev.map(row => row.request_id === freshRow.request_id ? freshRow : row);
         });
       })
       .subscribe();
@@ -63,7 +57,7 @@ export default function ProcessedPage() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [owner]);
 
   const totals = useMemo(() => {
     let concepts = 0;
@@ -134,7 +128,7 @@ export default function ProcessedPage() {
       ) : (
         <div className="upload-queue-list" style={{ marginTop: '1rem' }}>
           {filtered.map((req) => {
-            const isReviewed = reviewedIds.has(req.request_id);
+            const isReviewed = req.review_complete;
             const totalCodes = (req.results || []).length;
             
             return (

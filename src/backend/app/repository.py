@@ -2,7 +2,8 @@ from .errors import ServiceError
 
 
 class RequestRepository:
-    def __init__(self, http, settings):
+    def __init__(self, http, settings, owner):
+        self.owner = owner
         self.http = http
         self.url = settings.database + "/rest/v1/"
         self.headers = {
@@ -19,6 +20,8 @@ class RequestRepository:
             ("https://", "http://")
         ):
             raise ServiceError(503, "Storage is not configured")
+        if method in ("GET", "PATCH"):
+            params = {**(params or {}), "owner_id": f"eq.{self.owner}"}
         response = await self.http.request(
             method, self.url + table, params=params, json=data, headers=self.headers
         )
@@ -26,7 +29,7 @@ class RequestRepository:
         return response.json()
 
     async def create(self, text, filename):
-        row = {"raw_input": text, "status": "pending"}
+        row = {"owner_id": self.owner, "raw_input": text, "status": "pending"}
         if filename:
             row["filename"] = filename
         rows = await self._call("POST", "requests", {"select": "request_id"}, data=row)
@@ -55,14 +58,23 @@ class RequestRepository:
             raise ServiceError(404, "Request not found")
 
     async def reviewed_ids(self):
-        rows = await self._call("GET", "corrections", {"select": "request_id"})
-        return {"reviewed_ids": sorted({r["request_id"] for r in rows})}
-
-    async def save(self, rid, results, corrections):
-        await self.update(rid, results=results)
-        if not corrections:
-            return 0
         rows = await self._call(
-            "POST", "corrections", {"select": "request_id"}, corrections
+            "GET", "requests", {"select": "request_id", "review_complete": "is.true"}
         )
-        return len(rows)
+        return {"reviewed_ids": [r["request_id"] for r in rows]}
+
+    async def save(self, rid, results, corrections, version):
+        count = await self._call(
+            "POST",
+            "rpc/medcode_review",
+            data={
+                "p_owner": self.owner,
+                "p_id": str(rid),
+                "p_version": version,
+                "p_results": results,
+                "p_changes": corrections,
+            },
+        )
+        if count == -1:
+            raise ServiceError(409, "Review changed. Reload before saving")
+        return count

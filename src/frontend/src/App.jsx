@@ -1,3 +1,5 @@
+import SessionGate from './SessionGate';
+import { supabase } from './supabaseClient';
 import { Routes, Route } from 'react-router-dom';
 import { Activity, Bell, HelpCircle } from 'lucide-react';
 import Sidebar from './Sidebar';
@@ -6,6 +8,10 @@ import ProcessedPage from './ProcessedPage';
 import ReviewPage from './ReviewPage';
 
 function App() {
+  return <SessionGate>{user => <Workspace key={user.id} user={user} />}</SessionGate>;
+}
+
+function Workspace({ user }) {
   return (
     <div className="app-container">
       {/* Topbar */}
@@ -26,10 +32,10 @@ function App() {
             <Bell size={17} />
           </button>
           <div className="topbar-user">
-            <div className="topbar-user-avatar">PS</div>
+            <div className="topbar-user-avatar">{user.email?.slice(0, 1).toUpperCase()}</div>
             <div className="topbar-user-info">
-              <span className="topbar-user-name">Priya S.</span>
-              <span className="topbar-user-role">Medical Coder</span>
+              <span className="topbar-user-name">{user.email}</span>
+              <span className="topbar-user-role"><button type="button" onClick={() => supabase.auth.signOut({ scope: 'local' })}>Sign out</button></span>
             </div>
           </div>
         </div>
@@ -41,8 +47,8 @@ function App() {
 
         <div className="content-area">
           <Routes>
-            <Route path="/" element={<UploadPage />} />
-            <Route path="/processed" element={<ProcessedPage />} />
+            <Route path="/" element={<UploadPage owner={user.id} />} />
+            <Route path="/processed" element={<ProcessedPage owner={user.id} />} />
             <Route path="/review/:requestId" element={<ReviewPage />} />
           </Routes>
         </div>
