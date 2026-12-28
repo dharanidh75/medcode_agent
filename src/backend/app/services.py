@@ -1,3 +1,4 @@
+from dataclasses import asdict
 import logging
 from .errors import ServiceError
 
@@ -38,17 +39,30 @@ class CodingService:
         await self.providers.check()
         return await self.repo.create(text, filename)
 
-    async def process(self, rid, text):
+    async def process(self, rid, text, document=None):
         stage = "processing"
         try:
             await self.repo.update(rid, status=stage)
             stage = "extraction"
             extracted = await self.providers.extract(text)
             queries, evidence = evidence_queries(text, extracted)
+            sources = [
+                document.sources(f.source_span)
+                if document
+                else [{"page": 1, "method": "text"}]
+                for f in evidence
+            ]
+            if any(not matches for matches in sources):
+                raise ValueError("Evidence crosses a page boundary")
+            structured = extracted.model_dump()
+            if document:
+                structured["pages"] = [asdict(page) for page in document.pages]
             stage = "retrieval"
             matches = await self.providers.search(queries) if queries else []
             results = []
-            for query, finding, match in zip(queries, evidence, matches, strict=True):
+            for query, finding, match, refs in zip(
+                queries, evidence, matches, sources, strict=True
+            ):
                 if match.concept != query["concept"]:
                     raise ValueError("Mismatched search response")
                 results.append(
@@ -56,6 +70,7 @@ class CodingService:
                         **match.model_dump(),
                         "concept": finding.term,
                         "source_span": finding.source_span,
+                        "sources": refs,
                         "category": query["category"],
                         "status": "unreviewed",
                         "corrected_code": None,
@@ -65,7 +80,7 @@ class CodingService:
             await self.repo.update(
                 rid,
                 status="done",
-                structured_text=extracted.model_dump(),
+                structured_text=structured,
                 results=results,
             )
         except Exception as exc:

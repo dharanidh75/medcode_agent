@@ -138,7 +138,10 @@ export default function ReviewPage() {
       
       <div className="review-container">
         <div className="review-text-panel">
-          <div className="form-group-title" style={{textAlign: 'left', marginBottom: '1.5rem'}}>Original Discharge Summary</div>
+          <div className="form-group-title" style={{textAlign: 'left', marginBottom: '1.5rem'}}>Extracted Discharge Summary</div>
+          {request.structured_text?.pages?.some(page => page.method === 'ocr') && (
+            <p role="note">OCR was used. Check the extracted text against the original before approving codes.</p>
+          )}
           {renderHighlightedText()}
         </div>
         
@@ -168,6 +171,9 @@ export default function ReviewPage() {
               </div>
               
               <div className="code-card-span">
+                {res.sources?.length > 0 && <div><strong>{res.sources.map(source =>
+                  `Page ${source.page} · ${source.method === 'ocr' ? 'OCR' : 'Text'}`
+                ).join(', ')}</strong></div>}
                 "{res.source_span || 'N/A'}"
               </div>
               

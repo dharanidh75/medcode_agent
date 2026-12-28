@@ -23,6 +23,13 @@ class Settings:
     max_bytes: int = 10 * 1024 * 1024
     max_pages: int = 40
     max_chars: int = 80000
+    max_pixels: int = 24_000_000
+    render_size: int = 2200
+    scan_pixels: int = 300_000
+    scan_header_chars: int = 120
+    ocr_timeout: int = 30
+    document_timeout: int = 120
+    extraction_workers: int = 2
 
 
 settings = Settings()

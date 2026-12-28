@@ -281,7 +281,7 @@ export default function UploadPage({ owner }) {
           <div className="composer-placeholder">
             {staged.length > 0
               ? `${staged.length} file${staged.length !== 1 ? 's' : ''} attached — add more or submit for coding`
-              : 'Attach discharge documents — PDFs, images, or scans — then submit for coding'}
+              : 'PDF, JPEG, PNG, WebP, TXT, CSV or Markdown · 10 MiB per file · 40 PDF pages'}
           </div>
           <button
             className="composer-submit-btn"

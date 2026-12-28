@@ -12,7 +12,7 @@ from fastapi.concurrency import run_in_threadpool
 from .auth import current_owner
 from .services import CodingService
 from .schemas import SubmitRequest, Review
-from .documents import extract_document
+from .documents import read_document
 from .errors import ServiceError
 from .config import settings
 
@@ -31,9 +31,9 @@ async def health_check():
     return {"status": "ok", "service": "backend"}
 
 
-async def enqueue(coding, tasks, text, name=None):
+async def enqueue(coding, tasks, text, name=None, document=None):
     rid = await coding.submit(text, name)
-    tasks.add_task(coding.process, rid, text)
+    tasks.add_task(coding.process, rid, text, document)
     return {"request_id": rid, "status": "pending"}
 
 
@@ -52,8 +52,8 @@ async def submit_upload(
     if len(content) > settings.max_bytes:
         raise ServiceError(413, "Upload too large")
     name = (file.filename or "").replace("\\", "/").split("/")[-1]
-    text = await run_in_threadpool(extract_document, content, name)
-    return await enqueue(coding, background_tasks, text, name)
+    document = await run_in_threadpool(read_document, content, name)
+    return await enqueue(coding, background_tasks, document.text, name, document)
 
 
 @router.get("/requests")
