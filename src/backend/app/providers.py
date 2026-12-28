@@ -82,3 +82,9 @@ class Providers:
         )
         response.raise_for_status()
         return [Match.model_validate(row) for row in response.json()]
+
+    async def model_ready(self):
+        response = await self.http.get(
+            self.config.model_url + "/ready", headers=self.headers, timeout=4
+        )
+        return response.status_code == 200 and response.json() == {"status": "ready"}

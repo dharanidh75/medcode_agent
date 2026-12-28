@@ -24,3 +24,11 @@ logs/
 # IDE
 .vscode/
 .idea/
+
+# Local release configuration and generated reports
+.env.*
+!.env.example
+*.pem
+*.key
+.coverage
+.ruff_cache/

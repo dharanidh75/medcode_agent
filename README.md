@@ -1,60 +1,74 @@
-# Nexora - MedCode Assist (Health Team 004)
+# Nexora · MedCode Assist
 
-**Tech for Good 2026** · GDG Coimbatore
+**Health Team 004 · Tech for Good 2026 · GDG Coimbatore**
 
-**MedCode Assist** is an AI-powered medical coding assistant that automates the translation of unstructured clinical discharge summaries into accurate ICD-10 and RxNorm codes. It uses a custom NLP pipeline with FAISS vector search and Llama-3 to pre-process clinical notes, drastically reducing the manual burden on medical coders.
+Medical coders need to find supporting text across discharge documents and distinguish current findings from historical, uncertain or negated mentions. MedCode Assist puts each suggested code beside its source evidence so a reviewer can approve, correct, flag or reopen it. A report becomes available only after all suggested codes have been reviewed.
 
-## Live Deployments
-- **Frontend (Vercel):** `[DEPLOYMENT_URL_PENDING]`
-- **Backend API (Render):** `[DEPLOYMENT_URL_PENDING]`
-- **Local Model Tunnel:** `[NGROK_URL_PENDING]`
+**Use synthetic or properly de-identified documents only.** Suggestions require qualified human review. The synthetic benchmark measures software behavior. Clinical accuracy and suitability for billing have not been established.
 
-## Quick Start (Fresh Clone)
+## How it works
 
-If you are a judge or developer cloning this repository for the first time, follow these precise steps to get the environment running locally.
+| Component | Responsibility |
+| --- | --- |
+| React and Vite | Supabase sign-in, uploads, queue, review history, dashboard and printable reports |
+| FastAPI backend | Owner-scoped requests, PDF and image OCR, masking, extraction validation, review transactions and retries |
+| Groq | Receives masked text for structured extraction. Masking can miss identifying details. |
+| Private model service | MedEmbed, FAISS and BM25 rank candidates within the routed vocabulary |
+| Supabase | Authentication and PostgreSQL storage of original extracted text, results and review history |
 
-### 1. Environment Variables
-Copy the `.env.example` templates in both `src/frontend` and `src/backend`, and fill them in:
+Diagnoses and symptoms use the configured diagnosis index. Procedures use ICD-10-PCS and medications use RxNorm. The bundled diagnosis setup uses ICD-10 2019. For ICD-10-CM, supply a verified release as described below. Retrieval scores indicate ranking support, not the probability that a code is correct.
+
+## Local setup
+
+Use Python 3.12, Node.js 24 with npm, Bash, Tesseract with English data, Poppler utilities and a Supabase test project. On Ubuntu install `tesseract-ocr tesseract-ocr-eng poppler-utils fonts-dejavu-core`. Run commands from the repository root.
+
+### 1. Prepare environments
+
 ```bash
-cp src/frontend/.env.example src/frontend/.env
-cp src/backend/.env.example src/backend/.env
+python3.12 -m venv src/backend/.venv
+src/backend/.venv/bin/python -m pip install -r src/backend/requirements.txt 'reportlab>=4' 'Pillow>=10.1'
+python3.12 -m venv src/local_model/.venv
+src/local_model/.venv/bin/python -m pip install -r src/local_model/requirements.txt httpx==0.27.2
+(cd src/frontend && npm ci)
+cp -n src/backend/.env.example src/backend/.env
+cp -n src/frontend/.env.example src/frontend/.env
 ```
 
-### 2. Generate the Local Model Index (FAISS)
-Because the dense vector indexes are too large for GitHub (300MB+), we only track the raw `.txt` datasets. **You must build the FAISS `.bin` indexes locally before starting the app.**
+ReportLab generates synthetic OCR fixtures. The model tests use HTTPX with the pinned FastAPI test client.
 
-Run the automated setup script from the root of the repository:
+### 2. Configure Supabase and extraction
+
+- Backend `SUPABASE_URL` and frontend `VITE_SUPABASE_URL` must point to the same project.
+- Set `SUPABASE_KEY` to a backend-only Supabase secret or service-role key. Set `VITE_SUPABASE_ANON_KEY` to the public anon or publishable key. Everything prefixed with `VITE_` is exposed to the browser.
+- Configure `GROQ_API_KEY`, `GROQ_MODEL`, `LOCAL_MODEL_SERVICE_URL=http://127.0.0.1:8001` and `CORS_ORIGINS` in the backend. Set `VITE_BACKEND_URL=http://localhost:8000` in the frontend.
+- Create a registered email/password test account. Supply the PostgreSQL connection string as `DATABASE_URL` in the migration shell only. Back up an existing database before upgrading.
+
 ```bash
-./setup_model.sh
-```
-*(Note: This creates a python virtual environment, installs dependencies, and runs `indexer.py` on the datasets. It will take ~5-15 minutes depending on your CPU).*
-
-### 3. Start the Services
-Once the model is setup, you need to run three terminals:
-
-**Terminal 1 (Local Model Service):**
-```bash
-cd src/local_model
-source .venv/bin/activate
-uvicorn main:app --host 0.0.0.0 --port 8001
+(cd src/backend && .venv/bin/python -m alembic upgrade head && .venv/bin/python -m alembic current)
 ```
 
-**Terminal 2 (Backend API):**
+Expected revision is `m2_ownership`. Legacy records without owners remain inaccessible. Never assign them to an arbitrary account.
+
+### 3. Build trusted local indexes
+
+For the bundled demo datasets run `bash setup_model.sh` once. This rebuilds the indexes and restores the ICD-10 2019 diagnosis vocabulary. For the full release check, replace the diagnosis index with a verified ICD-10-CM CSV after setup.
+
 ```bash
-cd src/backend
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn main:app --host 0.0.0.0 --port 8000
+(cd src/local_model && .venv/bin/python indexer.py --domain diagnoses --cm --input /absolute/path/to/verified.csv)
 ```
 
-**Terminal 3 (Frontend UI):**
+See [ranking and dataset requirements](src/local_model/RANKING.md). Keep a backup of your indexes. Only load trusted, locally generated index files.
+
+### 4. Start each service in a separate terminal
+
 ```bash
-cd src/frontend
-npm install
-npm run dev
+(cd src/local_model && .venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8001)
+(cd src/backend && .venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000)
+(cd src/frontend && npm run dev)
 ```
 
-## Architecture
-- **Frontend:** React + Vite (Lucide icons)
-- **Backend API:** FastAPI + Supabase (Database/Realtime)
-- **Local Model:** FAISS + SentenceTransformers + BM25 + Groq Llama-3 (running locally to protect PHI/PII data routing)
+Open [the portal](http://localhost:5173), sign in and upload a synthetic note. Inspect the source and withheld findings before approving any suggestion. Use **Processed Records → Report** to print a completed review.
+
+## Verification
+
+Run `bash scripts/check_release.sh` for synthetic tests, retrieval benchmarks, frontend lint and the production build. See [release checks and rollback](RELEASE.md), [OCR tests](src/backend/tests/OCR.md) and [benchmark methodology](src/local_model/BENCHMARKS.md). Deployment is manual.

@@ -116,3 +116,10 @@ async def retry(request_id: str, background_tasks: BackgroundTasks, coding: Serv
 @router.get("/queue")
 async def queue(coding: Service):
     return await coding.queue()
+
+
+@router.get("/ready")
+async def readiness(request: Request):
+    if not await request.app.state.readiness.check():
+        raise ServiceError(503, "Service unavailable")
+    return {"status": "ready"}

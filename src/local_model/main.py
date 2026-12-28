@@ -110,3 +110,20 @@ def search(request: SearchRequest):
         raise HTTPException(
             status_code=503, detail="Required index unavailable"
         ) from None
+
+
+@app.get("/ready")
+async def readiness():
+    """Require the complete CM/PCS/RxNorm set for the release probe."""
+    if model is None:
+        raise HTTPException(status_code=503, detail="Model unavailable")
+    for domain, system in {**SYSTEMS, "diagnoses": "ICD-10-CM"}.items():
+        entry = indexes.get(domain) or {}
+        meta = entry.get("metadata") or {}
+        if (
+            entry.get("faiss") is None
+            or not meta
+            or meta.get("system", SYSTEMS[domain]) != system
+        ):
+            raise HTTPException(status_code=503, detail="Required indexes unavailable")
+    return {"status": "ready"}

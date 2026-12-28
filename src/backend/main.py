@@ -1,16 +1,18 @@
-from contextlib import asynccontextmanager
 import logging
+from contextlib import asynccontextmanager
+
 import httpx
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse
-from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.controllers import router
 from app.errors import ServiceError
 from app.providers import Providers
+from app.readiness import Readiness
 from app.repository import RequestRepository
 from app.services import CodingService
+from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 
 @asynccontextmanager
@@ -19,6 +21,11 @@ async def lifespan(app):
         app.state.config = settings
         app.state.http = client
         providers = Providers(client, settings)
+        app.state.readiness = Readiness(
+            RequestRepository(client, settings, "00000000-0000-0000-0000-000000000000"),
+            providers,
+            settings,
+        )
         app.state.build_service = lambda owner: CodingService(
             RequestRepository(client, settings, owner), providers
         )

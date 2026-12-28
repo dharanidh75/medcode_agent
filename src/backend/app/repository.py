@@ -121,3 +121,13 @@ class RequestRepository:
                 "limit": 50,
             },
         )
+
+    async def schema_ready(self):
+        for table, columns in (
+            ("requests", "request_id,owner_id,review_complete,review_version"),
+            ("medcode_reviews", "request_id,owner_id,review_version,decisions"),
+        ):
+            rows = await self._call("GET", table, {"select": columns, "limit": 0})
+            if rows != []:
+                return False
+        return True
