@@ -40,8 +40,13 @@ class Candidate(BaseModel):
 
 class Match(BaseModel):
     concept: Text
-    matched_code: Code
-    matched_description: Text
+    matched_code: Code | None
+    matched_description: Text | None
+    match_basis: Literal["exact", "hybrid", "ambiguous", "insufficient", "legacy"] = (
+        "legacy"
+    )
+    code_system: Literal["ICD-10", "ICD-10-CM", "ICD-10-PCS", "RxNorm"] | None = None
+    ranking_version: Text = "legacy"
     confidence_score: Score
     candidates: list[Candidate]
 

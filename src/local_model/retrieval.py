@@ -1,5 +1,8 @@
-from routing import domain_for, valid_hits
-from schemas import Candidate, ConceptResult
+from collections import defaultdict
+from math import isfinite
+from routing import domain_for
+from ranking import DEPTH, VERSION, SYSTEMS, rank
+from schemas import ConceptResult
 
 
 class InvalidCategory(Exception):
@@ -10,79 +13,48 @@ class IndexUnavailable(Exception):
     pass
 
 
-def compute_rrf(
-    dense_results: list[int], sparse_results: list[int], k: int = 60
-) -> dict[int, float]:
-    rrf_scores = {}
-    for rank, doc_id in enumerate(dense_results):
-        rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (k + rank + 1)
-    for rank, doc_id in enumerate(sparse_results):
-        rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (k + rank + 1)
-    return rrf_scores
-
-
-def retrieve(queries, model, indexes, normalize, argsort):
-    results = []
+def retrieve(queries, model, indexes, normalize):
+    batches = defaultdict(dict)
+    keys = []
     for item in queries:
-        concept = item.concept
         domain = domain_for(item.category)
         if domain is None:
             raise InvalidCategory()
-        domain_idx = indexes[domain]
-        if domain_idx["faiss"] is None or not domain_idx["metadata"]:
+        entry = indexes.get(domain)
+        if not entry or entry["faiss"] is None or not entry["metadata"]:
             raise IndexUnavailable()
-
-        faiss_index = domain_idx["faiss"]
-        metadata = domain_idx["metadata"]
-        codes = metadata["codes"]
-        descriptions = metadata["descriptions"]
-        bm25 = metadata["bm25"]
-
-        # Dense search
-        concept_emb = model.encode([concept], convert_to_numpy=True)
-        normalize(concept_emb)
-        _, ids = faiss_index.search(concept_emb, k=20)
-        dense_results = valid_hits(ids[0].tolist(), len(codes))
-
-        # Sparse search (BM25)
-        tokenized_query = concept.lower().split(" ")
-        bm25_scores = bm25.get_scores(tokenized_query)
-        sparse_results = argsort(bm25_scores)[::-1][:20].tolist()
-
-        # RRF
-        rrf_scores = compute_rrf(dense_results, sparse_results)
-
-        # Sort by RRF score
-        ranked_indices = sorted(
-            rrf_scores.keys(), key=lambda x: rrf_scores[x], reverse=True
-        )
-
-        if not ranked_indices:
-            raise IndexUnavailable()
-
-        top_indices = ranked_indices[:6]
-        candidates = []
-        for doc_id in top_indices:
-            raw_score = rrf_scores[doc_id]
-            # Legacy API score is a scaled fusion rank, not a probability.
-            rank_score = min(raw_score * 30, 1.0)
-            candidates.append(
-                Candidate(
-                    code=codes[doc_id],
-                    description=descriptions[doc_id],
-                    score=round(rank_score, 4),
-                )
+        term = (item.term or item.concept).strip()
+        if not term:
+            raise InvalidCategory()
+        batches[domain][term] = None
+        keys.append((domain, term))
+    output = {}
+    for domain, terms in batches.items():
+        meta = indexes[domain]["metadata"]
+        index = indexes[domain]["faiss"]
+        vectors = model.encode(list(terms), convert_to_numpy=True)
+        normalize(vectors)
+        scores, ids = index.search(vectors, k=min(DEPTH, len(meta["codes"])))
+        for term, row, values in zip(terms, ids, scores, strict=True):
+            dense = {}
+            for idx, score in zip(row, values, strict=True):
+                if idx == -1:
+                    continue
+                if not 0 <= idx < len(meta["codes"]) or not isfinite(score):
+                    raise IndexUnavailable()
+                dense[int(idx)] = float(score)
+            ranked, basis = rank(term, meta, dense)
+            best = ranked[0] if ranked else None
+            output[domain, term] = dict(
+                matched_code=best.code if best else None,
+                matched_description=best.description if best else None,
+                confidence_score=best.score if best else 0,
+                candidates=ranked[1:],
+                match_basis=basis,
+                ranking_version=VERSION,
+                code_system=meta.get("system", SYSTEMS[domain]),
             )
-
-        top_match = candidates[0]
-        results.append(
-            ConceptResult(
-                concept=concept,
-                matched_code=top_match.code,
-                matched_description=top_match.description,
-                confidence_score=top_match.score,
-                candidates=candidates[1:],
-            )
-        )
-
-    return results
+    return [
+        ConceptResult(concept=item.concept, **output[key])
+        for item, key in zip(queries, keys, strict=True)
+    ]

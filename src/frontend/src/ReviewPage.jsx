@@ -145,7 +145,7 @@ export default function ReviewPage() {
           {renderHighlightedText()}
           {request.structured_text?.withheld?.length > 0 && (
             <details>
-              <summary>Excluded from code lookup ({request.structured_text.withheld.length})</summary>
+              <summary>Withheld suggestions ({request.structured_text.withheld.length})</summary>
               <ul>{request.structured_text.withheld.map((item, index) => (
                 <li key={index}>
                   <strong>{item.term}</strong> · {item.reason.replaceAll('_', ' ')}
@@ -182,6 +182,10 @@ export default function ReviewPage() {
                 </div>
               </div>
               
+              {res.ranking_version && res.ranking_version !== 'legacy' && (
+                <small>Retrieval score {res.confidence_score.toFixed(2)} / 1 · {res.match_basis} · {res.ranking_version}
+                  {' '}— ranking only, not clinical certainty</small>
+              )}
               <div className="code-card-span">
                 {res.sources?.length > 0 && <div><strong>{res.sources.map(source =>
                   `Page ${source.page} · ${source.method === 'ocr' ? 'OCR' : 'Text'}`

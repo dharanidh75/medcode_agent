@@ -34,7 +34,10 @@ class CodingService:
             mentions, structured, held = validate(text, extracted, document)
             structured["extraction_version"] = PROMPT_VERSION
             structured["withheld"] = held
-            queries = [{"category": m.category, "concept": m.query} for m in mentions]
+            queries = [
+                {"category": m.category, "concept": m.query, "term": m.finding.term}
+                for m in mentions
+            ]
             if document:
                 structured["pages"] = [asdict(page) for page in document.pages]
             stage = "retrieval"
@@ -43,6 +46,32 @@ class CodingService:
             for mention, match in zip(mentions, matches, strict=True):
                 if match.concept != mention.query:
                     raise ValueError("Mismatched search response")
+                system = match.code_system or LABELS[mention.category]
+                allowed = {LABELS[mention.category]}
+                if mention.category in ("diagnoses", "symptoms"):
+                    allowed.add("ICD-10")
+                if system not in allowed:
+                    raise ValueError("Unexpected vocabulary")
+                if match.match_basis in ("ambiguous", "insufficient"):
+                    if (
+                        match.matched_code
+                        or match.matched_description
+                        or match.candidates
+                        or match.confidence_score
+                    ):
+                        raise ValueError("Invalid abstention")
+                    held.append(
+                        {
+                            **mention.finding.model_dump(),
+                            "sources": mention.sources,
+                            "reason": match.match_basis + "_retrieval",
+                            "code_system": system,
+                            "ranking_version": match.ranking_version,
+                        }
+                    )
+                    continue
+                if not match.matched_code or not match.matched_description:
+                    raise ValueError("Missing suggestion")
                 results.append(
                     {
                         **match.model_dump(),
@@ -50,7 +79,7 @@ class CodingService:
                         "concept": mention.finding.term,
                         "sources": mention.sources,
                         "category": mention.category,
-                        "code_system": LABELS[mention.category],
+                        "code_system": system if match.code_system else None,
                         "status": "unreviewed",
                         "corrected_code": None,
                     }
