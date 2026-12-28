@@ -1,3 +1,4 @@
+from . import reporting
 import re
 from dataclasses import asdict
 import logging
@@ -168,3 +169,9 @@ class CodingService:
                 )
         count = await self.repo.save(rid, rows, corrections, version)
         return {"status": "success", "inserted": count}
+
+    async def dashboard(self, limit):
+        return reporting.dashboard(await self.repo.dashboard_rows(limit))
+
+    async def report(self, rid):
+        return reporting.report(await self.repo.get(rid))

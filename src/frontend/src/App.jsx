@@ -1,3 +1,4 @@
+import { Dashboard, ReportPage } from './Reporting';
 import SessionGate from './SessionGate';
 import { supabase } from './supabaseClient';
 import { Routes, Route } from 'react-router-dom';
@@ -47,6 +48,8 @@ function Workspace({ user }) {
 
         <div className="content-area">
           <Routes>
+            <Route path="/dashboard" element={<Dashboard />} />
+            <Route path="/reports/:requestId" element={<ReportPage />} />
             <Route path="/" element={<UploadPage owner={user.id} />} />
             <Route path="/processed" element={<ProcessedPage owner={user.id} />} />
             <Route path="/review/:requestId" element={<ReviewPage />} />

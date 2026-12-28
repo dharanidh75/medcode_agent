@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom';
-import { UploadCloud, ClipboardCheck } from 'lucide-react';
+import { UploadCloud, ClipboardCheck, BarChart3 } from 'lucide-react';
 
 export default function Sidebar() {
   return (
@@ -7,6 +7,9 @@ export default function Sidebar() {
       <div className="sidebar-header">Discharge Coder</div>
 
       <div className="sidebar-nav">
+        <NavLink to="/dashboard" className={({ isActive }) => isActive ? "sidebar-link active" : "sidebar-link"}>
+          <BarChart3 /> Dashboard
+        </NavLink>
         <NavLink
           to="/"
           end

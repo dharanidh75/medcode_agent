@@ -89,3 +89,14 @@ class RequestRepository:
         if before is not None:
             params["review_version"] = f"lt.{before}"
         return await self._call("GET", "medcode_reviews", params)
+
+    async def dashboard_rows(self, limit):
+        return await self._call(
+            "GET",
+            "requests",
+            {
+                "select": "status,review_complete,review_version",
+                "order": "created_at.desc,request_id.desc",
+                "limit": limit,
+            },
+        )

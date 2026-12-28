@@ -1,3 +1,4 @@
+from .reporting import Report
 from typing import Annotated
 from fastapi import (
     APIRouter,
@@ -91,3 +92,13 @@ async def review_history(
     limit: int = Query(10, ge=1, le=50),
 ):
     return await coding.history(request_id, before, limit)
+
+
+@router.get("/dashboard")
+async def dashboard(coding: Service, limit: int = Query(100, ge=1, le=500)):
+    return await coding.dashboard(limit)
+
+
+@router.get("/requests/{request_id}/report", response_model=Report)
+async def get_report(request_id: str, coding: Service):
+    return await coding.report(request_id)

@@ -15,6 +15,7 @@ function formatDate(iso) {
 export default function ProcessedPage({ owner }) {
   const [requests, setRequests] = useState([]);
 
+  const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
 
@@ -24,13 +25,11 @@ export default function ProcessedPage({ owner }) {
         
         // Fetch done requests
         const reqRes = await apiFetch(`/requests?status=done`);
-        if (reqRes.ok) {
-          const reqData = await reqRes.json();
-          setRequests(reqData);
-        }
+        if (!reqRes.ok) throw new Error();
+        setRequests(await reqRes.json());
 
-      } catch (err) {
-        console.error("Error fetching processed data:", err);
+      } catch {
+        setFailed(true);
       } finally {
         setLoading(false);
       }
@@ -47,7 +46,7 @@ export default function ProcessedPage({ owner }) {
         setRequests(prev => {
           const existingIds = new Set(prev.map(i => i.request_id));
           if (!existingIds.has(freshRow.request_id)) {
-            return [freshRow, ...prev].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+            return [freshRow, ...prev].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)).slice(0, 50);
           }
           return prev.map(row => row.request_id === freshRow.request_id ? freshRow : row);
         });
@@ -71,15 +70,18 @@ export default function ProcessedPage({ owner }) {
     const q = query.trim().toLowerCase();
     if (!q) return requests;
     return requests.filter((r) => {
-      if (r.request_id?.toLowerCase().includes(q)) return true;
+      if (String(r.request_id).toLowerCase().includes(q)) return true;
       if (r.filename?.toLowerCase().includes(q)) return true;
       return (r.results || []).some((res) =>
+        res.corrected_code?.toLowerCase().includes(q) ||
         res.matched_code?.toLowerCase().includes(q) ||
         res.matched_description?.toLowerCase().includes(q) ||
         res.concept?.toLowerCase().includes(q)
       );
     });
   }, [requests, query]);
+
+  if (failed) return <p role="alert">Could not load records. <button onClick={() => window.location.reload()}>Retry</button></p>;
 
   if (loading) {
     return (
@@ -93,17 +95,17 @@ export default function ProcessedPage({ owner }) {
     <div className="page-container">
       <div className="page-header">
         <h1 className="page-title">Processed Records</h1>
-        <p className="page-subtitle">Queue of documents successfully coded by AI, awaiting your review.</p>
+        <p className="page-subtitle">Latest 50 processed documents and saved review decisions.</p>
       </div>
 
       <div className="stats-row">
         <div className="stat-card">
           <span className="stat-value">{totals.records}</span>
-          <span className="stat-label">Records coded</span>
+          <span className="stat-label">Processed records</span>
         </div>
         <div className="stat-card">
           <span className="stat-value">{totals.concepts}</span>
-          <span className="stat-label">Total Concepts Extracted</span>
+          <span className="stat-label">Suggested codes</span>
         </div>
       </div>
 
@@ -163,6 +165,7 @@ export default function ProcessedPage({ owner }) {
                 )}
 
                 <div className="upload-queue-actions">
+                  {isReviewed && <Link className="btn-secondary btn-small" to={`/reports/${req.request_id}`}>Report</Link>}
                   <Link className="btn-secondary btn-small" to={`/review/${req.request_id}`} style={{ marginLeft: '1rem' }}>
                     {isReviewed ? 'Edit Review' : 'Start Review'}
                     <ArrowUpRight size={13} />
