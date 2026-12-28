@@ -1,7 +1,13 @@
-from . import reporting
-import re
-from dataclasses import asdict
+import asyncio
 import logging
+import re
+from dataclasses import asdict, dataclass
+from time import time
+from uuid import uuid4
+
+from . import reporting
+from .config import settings
+from .documents import Document, Page
 from .errors import ServiceError
 from .extraction import LABELS, mask, validate
 from .prompts import PROMPT_VERSION
@@ -33,6 +39,19 @@ def correction(row, item):
     return code
 
 
+@dataclass
+class JobProgress:
+    stage: str = "processing"
+
+
+def expired(status, started):
+    return (
+        status in ("pending", "processing")
+        and isinstance(started, (int, float))
+        and time() - started > settings.job_timeout + 60
+    )
+
+
 class CodingService:
     def __init__(self, repository, providers):
         self.repo = repository
@@ -47,84 +66,141 @@ class CodingService:
     async def reviewed_ids(self):
         return await self.repo.reviewed_ids()
 
-    async def submit(self, text, filename=None):
-        await self.providers.check()
-        return await self.repo.create(text, filename)
+    @staticmethod
+    def metadata(document):
+        return {
+            "attempt": uuid4().hex,
+            "started": time(),
+            "pages": [asdict(p) for p in document.pages] if document else [],
+        }
 
-    async def process(self, rid, text, document=None):
-        stage = "processing"
-        try:
-            await self.repo.update(rid, status=stage)
-            stage = "extraction"
-            extracted = await self.providers.extract(mask(text))
-            mentions, structured, held = validate(text, extracted, document)
-            structured["extraction_version"] = PROMPT_VERSION
-            structured["withheld"] = held
-            queries = [
-                {"category": m.category, "concept": m.query, "term": m.finding.term}
-                for m in mentions
-            ]
-            if document:
-                structured["pages"] = [asdict(page) for page in document.pages]
-            stage = "retrieval"
-            matches = await self.providers.search(queries) if queries else []
-            results = []
-            for mention, match in zip(mentions, matches, strict=True):
-                if match.concept != mention.query:
-                    raise ValueError("Mismatched search response")
-                system = match.code_system or LABELS[mention.category]
-                allowed = {LABELS[mention.category]}
-                if mention.category in ("diagnoses", "symptoms"):
-                    allowed.add("ICD-10")
-                if system not in allowed:
-                    raise ValueError("Unexpected vocabulary")
-                if match.match_basis in ("ambiguous", "insufficient"):
-                    if (
-                        match.matched_code
-                        or match.matched_description
-                        or match.candidates
-                        or match.confidence_score
-                    ):
-                        raise ValueError("Invalid abstention")
-                    held.append(
-                        {
-                            **mention.finding.model_dump(),
-                            "sources": mention.sources,
-                            "reason": match.match_basis + "_retrieval",
-                            "code_system": system,
-                            "ranking_version": match.ranking_version,
-                        }
-                    )
-                    continue
-                if not match.matched_code or not match.matched_description:
-                    raise ValueError("Missing suggestion")
-                results.append(
-                    {
-                        **match.model_dump(),
-                        **mention.finding.model_dump(exclude={"term"}),
-                        "concept": mention.finding.term,
-                        "sources": mention.sources,
-                        "category": mention.category,
-                        "code_system": system if match.code_system else None,
-                        "status": "unreviewed",
-                        "corrected_code": None,
-                    }
-                )
-            stage = "storage"
-            await self.repo.update(
-                rid,
-                status="done",
-                structured_text=structured,
-                results=results,
+    async def submit(self, text, filename=None, document=None):
+        await self.providers.check()
+        metadata = self.metadata(document)
+        rid = await self.repo.create(text, filename, metadata)
+        return rid, metadata["attempt"]
+
+    async def retry(self, rid):
+        row = await self.repo.get(rid)
+        meta = row.get("structured_text") or {}
+        status = row["status"]
+        stale = expired(status, meta.get("started"))
+        if (
+            (status != "failed" and not stale)
+            or row.get("review_version")
+            or row.get("results")
+        ):
+            raise ServiceError(409, "Request is active or already reviewed")
+        pages = meta.get("pages")
+        if row.get("filename") and not pages:
+            raise ServiceError(
+                409, "Original page metadata missing. Upload the file again."
             )
-        except Exception as exc:
-            log.error("coding_failed stage=%s type=%s", stage, type(exc).__name__)
+        text = row["raw_input"]
+        document = Document(text, tuple(Page(**p) for p in pages)) if pages else None
+        await self.providers.check()
+        metadata = self.metadata(document)
+        await self.repo.update(
+            rid,
+            status,
+            meta.get("attempt"),
+            status="pending",
+            structured_text=metadata,
+            error_message=None,
+        )
+        return text, document, metadata["attempt"]
+
+    async def process(self, rid, text, document=None, attempt=None):
+        progress = JobProgress()
+        try:
+            await self.repo.update(rid, "pending", attempt, status="processing")
+            progress.stage = "extraction"
+            await asyncio.wait_for(
+                self._code(rid, text, document, attempt, progress),
+                timeout=settings.job_timeout,
+            )
+        except Exception as exc:  # noqa: BLE001 - contain worker failures without logging patient data
+            log.error(
+                "coding_failed stage=%s type=%s", progress.stage, type(exc).__name__
+            )
+            if progress.stage == "processing":
+                return
             try:
                 await self.repo.update(
-                    rid, status="failed", error_message=f"Failed during {stage}"
+                    rid,
+                    "processing",
+                    attempt,
+                    status="failed",
+                    error_message=f"Failed during {progress.stage}",
                 )
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - allow stalled job recovery on storage failure
                 log.error("failure_record_failed type=%s", type(error).__name__)
+
+    async def _code(self, rid, text, document, attempt, progress):
+
+        extracted = await self.providers.extract(mask(text))
+        mentions, structured, held = validate(text, extracted, document)
+        structured["extraction_version"] = PROMPT_VERSION
+        structured["withheld"] = held
+        queries = [
+            {"category": m.category, "concept": m.query, "term": m.finding.term}
+            for m in mentions
+        ]
+        if document:
+            structured["pages"] = [asdict(page) for page in document.pages]
+        progress.stage = "retrieval"
+        matches = await self.providers.search(queries) if queries else []
+        results = []
+        for mention, match in zip(mentions, matches, strict=True):
+            if match.concept != mention.query:
+                raise ValueError("Mismatched search response")
+            system = match.code_system or LABELS[mention.category]
+            allowed = {LABELS[mention.category]}
+            if mention.category in ("diagnoses", "symptoms"):
+                allowed.add("ICD-10")
+            if system not in allowed:
+                raise ValueError("Unexpected vocabulary")
+            if match.match_basis in ("ambiguous", "insufficient"):
+                if (
+                    match.matched_code
+                    or match.matched_description
+                    or match.candidates
+                    or match.confidence_score
+                ):
+                    raise ValueError("Invalid abstention")
+                held.append(
+                    {
+                        **mention.finding.model_dump(),
+                        "sources": mention.sources,
+                        "reason": match.match_basis + "_retrieval",
+                        "code_system": system,
+                        "ranking_version": match.ranking_version,
+                    }
+                )
+                continue
+            if not match.matched_code or not match.matched_description:
+                raise ValueError("Missing suggestion")
+            results.append(
+                {
+                    **match.model_dump(),
+                    **mention.finding.model_dump(exclude={"term"}),
+                    "concept": mention.finding.term,
+                    "sources": mention.sources,
+                    "category": mention.category,
+                    "code_system": system if match.code_system else None,
+                    "status": "unreviewed",
+                    "corrected_code": None,
+                }
+            )
+        progress.stage = "storage"
+        await self.repo.update(
+            rid,
+            "processing",
+            attempt,
+            status="done",
+            structured_text=structured,
+            results=results,
+        )
 
     async def history(self, rid, before, limit):
         return await self.repo.history(rid, before, limit)
@@ -175,3 +251,17 @@ class CodingService:
 
     async def report(self, rid):
         return reporting.report(await self.repo.get(rid))
+
+    async def queue(self):
+        rows = await self.repo.queue()
+        return [
+            {
+                "request_id": r["request_id"],
+                "filename": r.get("filename"),
+                "status": r["status"],
+                "error_message": r.get("error_message"),
+                "stalled": expired(r["status"], r.get("started")),
+                "count": len(r.get("results") or []),
+            }
+            for r in rows
+        ]

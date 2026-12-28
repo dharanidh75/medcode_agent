@@ -1,21 +1,23 @@
-from .reporting import Report
 from typing import Annotated
+
 from fastapi import (
     APIRouter,
     BackgroundTasks,
     Depends,
+    Header,
+    Query,
     Request,
     UploadFile,
-    Query,
-    Header,
 )
 from fastapi.concurrency import run_in_threadpool
+
 from .auth import current_owner
-from .services import CodingService
-from .schemas import SubmitRequest, Review
+from .config import settings
 from .documents import read_document
 from .errors import ServiceError
-from .config import settings
+from .reporting import Report
+from .schemas import Review, SubmitRequest
+from .services import CodingService
 
 router = APIRouter()
 
@@ -33,8 +35,8 @@ async def health_check():
 
 
 async def enqueue(coding, tasks, text, name=None, document=None):
-    rid = await coding.submit(text, name)
-    tasks.add_task(coding.process, rid, text, document)
+    rid, attempt = await coding.submit(text, name, document)
+    tasks.add_task(coding.process, rid, text, document, attempt)
     return {"request_id": rid, "status": "pending"}
 
 
@@ -102,3 +104,15 @@ async def dashboard(coding: Service, limit: int = Query(100, ge=1, le=500)):
 @router.get("/requests/{request_id}/report", response_model=Report)
 async def get_report(request_id: str, coding: Service):
     return await coding.report(request_id)
+
+
+@router.post("/requests/{request_id}/retry")
+async def retry(request_id: str, background_tasks: BackgroundTasks, coding: Service):
+    text, document, attempt = await coding.retry(request_id)
+    background_tasks.add_task(coding.process, request_id, text, document, attempt)
+    return {"request_id": request_id, "status": "pending"}
+
+
+@router.get("/queue")
+async def queue(coding: Service):
+    return await coding.queue()

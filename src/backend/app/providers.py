@@ -1,6 +1,7 @@
-from .schemas import Extraction, Match
-from .prompts import SYSTEM_PROMPT
 from .errors import ServiceError
+from .prompts import SYSTEM_PROMPT
+from .reliability import request
+from .schemas import Extraction, Match
 
 
 class Providers:
@@ -12,8 +13,13 @@ class Providers:
     async def check(self):
         if not self.config.groq_key or not self.config.model_url:
             raise ServiceError(503, "Coding providers are not configured")
-        response = await self.http.get(
-            self.config.model_url + "/health", headers=self.headers, timeout=5
+        response = await request(
+            self.http,
+            self.config,
+            "GET",
+            self.config.model_url + "/health",
+            headers=self.headers,
+            timeout=5,
         )
         if response.status_code != 200 or response.json().get("status") != "ok":
             raise ServiceError(503, "Model unavailable")
@@ -42,7 +48,10 @@ class Providers:
         return Extraction.model_validate(merged)
 
     async def _extract_chunk(self, text):
-        response = await self.http.post(
+        response = await request(
+            self.http,
+            self.config,
+            "POST",
             "https://api.groq.com/openai/v1/chat/completions",
             headers={"Authorization": "Bearer " + self.config.groq_key},
             json={
@@ -63,7 +72,10 @@ class Providers:
         return Extraction.model_validate_json(choice["message"]["content"])
 
     async def search(self, queries):
-        response = await self.http.post(
+        response = await request(
+            self.http,
+            self.config,
+            "POST",
             self.config.model_url + "/search",
             headers=self.headers,
             json={"queries": queries},

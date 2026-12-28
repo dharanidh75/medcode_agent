@@ -28,8 +28,13 @@ class RequestRepository:
         response.raise_for_status()
         return response.json()
 
-    async def create(self, text, filename):
-        row = {"owner_id": self.owner, "raw_input": text, "status": "pending"}
+    async def create(self, text, filename, metadata):
+        row = {
+            "structured_text": metadata,
+            "owner_id": self.owner,
+            "raw_input": text,
+            "status": "pending",
+        }
         if filename:
             row["filename"] = filename
         rows = await self._call("POST", "requests", {"select": "request_id"}, data=row)
@@ -47,15 +52,20 @@ class RequestRepository:
             raise ServiceError(404, "Request not found")
         return rows[0]
 
-    async def update(self, rid, **fields):
+    async def update(self, rid, expected, attempt, **fields):
         rows = await self._call(
             "PATCH",
             "requests",
-            {"request_id": f"eq.{rid}", "select": "request_id"},
+            {
+                "request_id": f"eq.{rid}",
+                "select": "request_id",
+                "status": "eq." + expected,
+                "structured_text->>attempt": "eq." + attempt if attempt else "is.null",
+            },
             fields,
         )
         if not rows:
-            raise ServiceError(404, "Request not found")
+            raise ServiceError(409, "Request state changed")
 
     async def reviewed_ids(self):
         rows = await self._call(
@@ -98,5 +108,16 @@ class RequestRepository:
                 "select": "status,review_complete,review_version",
                 "order": "created_at.desc,request_id.desc",
                 "limit": limit,
+            },
+        )
+
+    async def queue(self):
+        return await self._call(
+            "GET",
+            "requests",
+            {
+                "select": "request_id,filename,status,error_message,started:structured_text->started,results",
+                "order": "created_at.desc,request_id.desc",
+                "limit": 50,
             },
         )

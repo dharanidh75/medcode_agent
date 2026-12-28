@@ -1,6 +1,7 @@
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
@@ -33,6 +34,9 @@ class Settings:
     extraction_chars: int = 12000
     extraction_tokens: int = 4096
     max_mentions: int = 256
+    provider_attempts: int = 3
+    retry_delay: float = 0.25
+    job_timeout: int = 300
 
 
 settings = Settings()

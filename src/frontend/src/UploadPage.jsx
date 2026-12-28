@@ -1,3 +1,4 @@
+import { mergeQueue } from './queue.mjs';
 import { apiFetch } from './api.js';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
@@ -6,17 +7,6 @@ import {
   Paperclip, FileText, FileImage, X, RotateCw, ArrowUpRight, SendHorizontal,
   Loader2, Clock, CheckCircle2, XCircle, Stethoscope
 } from 'lucide-react';
-
-// Expected backend contract:
-// POST {backendUrl}/upload  (multipart, field name "file")
-//   -> { "request_id": "...", "status": "pending" }
-// The backend then processes the document asynchronously (OCR/text extraction,
-// diagnosis + procedure identification, ICD-10-CM / ICD-10-PCS code matching)
-// and writes/updates a row in the Supabase "requests" table:
-//   request_id, status ('pending' | 'processing' | 'done' | 'failed'),
-//   raw_input, results: [{ category: 'diagnosis' | 'procedure', concept,
-//   source_span, matched_code, matched_description }], error_message, created_at
-// This page listens for those row changes over Supabase realtime.
 
 const ACCEPTED = '.jpg,.jpeg,.webp,.png,.pdf,.txt,.md,.csv';
 
@@ -47,58 +37,43 @@ function makeStagedId() {
   return `s_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function splitResults(results) {
-  const diagnoses = [];
-  const procedures = [];
-  (results || []).forEach((r) => {
-    if ((r.category || '').toLowerCase().startsWith('proc')) procedures.push(r);
-    else diagnoses.push(r);
-  });
-  return { diagnoses, procedures };
-}
-
 export default function UploadPage({ owner }) {
   const fileInputRef = useRef(null);
   const [isDragging, setIsDragging] = useState(false);
   const [staged, setStaged] = useState([]); // files attached but not yet submitted
   const [queue, setQueue] = useState([]); // session upload queue (submitted)
 
+  const dismissed = useRef(new Set());
+  const [queueError, setQueueError] = useState('');
+  const [refresh, setRefresh] = useState(0);
+  const active = queue.some(item => ['pending', 'processing'].includes(item.status) && !item.stalled);
+
   useEffect(() => {
-    // Fetch all uploads from the backend database on mount
-    const fetchRecentQueue = async () => {
+    let timer;
+    const controller = new AbortController();
+    async function sync() {
       try {
-        const response = await apiFetch(`/requests`);
-        if (!response.ok) throw new Error('Failed to fetch');
-        
-        const data = await response.json();
-        const historicalQueue = data.map(row => {
-          const { diagnoses, procedures } = splitResults(row.results);
-          return {
-            localId: row.request_id,
-            file: null,
-            name: row.filename || 'Unknown Document',
-            size: 0,
-            status: row.status,
-            requestId: row.request_id,
-            error: row.error_message || null,
-            diagCount: diagnoses.length,
-            procCount: procedures.length,
-          };
-        });
-        setQueue(historicalQueue);
-      } catch (error) {
-        console.error("Error fetching historical queue:", error);
+        const response = await apiFetch('/queue', { signal: controller.signal });
+        if (!response.ok) throw new Error();
+        const rows = await response.json();
+        if (controller.signal.aborted) return;
+        setQueue(prev => mergeQueue(prev, rows, dismissed.current));
+        setQueueError('');
+      } catch {
+        if (!controller.signal.aborted) setQueueError('Queue unavailable. Refresh to retry.');
+      } finally {
+        if (active && !controller.signal.aborted) timer = setTimeout(sync, 10000);
       }
-    };
-    
-    fetchRecentQueue();
-  }, []);
+    }
+    sync();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [active, refresh]);
 
   const uploadOne = useCallback(async (file) => {
     const localId = makeId();
 
     setQueue((prev) => [
-      { localId, file, name: file.name, size: file.size, status: 'uploading', requestId: null, error: null, diagCount: 0, procCount: 0 },
+      { localId, file, name: file.name, size: file.size, status: 'uploading', requestId: null, error: null, count: 0 },
       ...prev,
     ]);
 
@@ -125,7 +100,7 @@ export default function UploadPage({ owner }) {
         if (alreadyExists) {
            return prev.map(item => {
                if (item.requestId === requestId) {
-                   return { ...item, file, size: file.size, name: file.name };
+                   return { ...item, size: file.size, name: file.name };
                }
                return item;
            }).filter(item => item.localId !== localId);
@@ -133,7 +108,7 @@ export default function UploadPage({ owner }) {
         
         return prev.map((item) => (
           item.localId === localId
-            ? { ...item, requestId, status: data.status || 'pending' }
+            ? { ...item, file: null, requestId, status: data.status || 'pending' }
             : item
         ));
       });
@@ -165,74 +140,42 @@ export default function UploadPage({ owner }) {
     setStaged([]);
   };
 
-  const retryItem = (localId) => {
-    const item = queue.find((q) => q.localId === localId);
-    if (!item) return;
-    setQueue((prev) => prev.filter((q) => q.localId !== localId));
-    uploadOne(item.file);
+  const retryItem = async (item) => {
+    if (!item.requestId) {
+      if (item.file) {
+        setQueue(prev => prev.filter(q => q.localId !== item.localId));
+        uploadOne(item.file);
+      }
+      return;
+    }
+    try {
+      const response = await apiFetch('/requests/' + encodeURIComponent(item.requestId) + '/retry', { method: 'POST' });
+      if (!response.ok) {
+        setQueueError(response.status === 409 ? 'Refresh the queue. If the original page data is missing, upload the file again.' : 'Retry unavailable. Refresh to check status.');
+        return;
+      }
+      setRefresh(n => n+1);
+    } catch {
+      setQueueError('Retry status unknown. Refresh before retrying.');
+    }
   };
 
-  const dismissItem = (localId) => {
-    setQueue((prev) => prev.filter((q) => q.localId !== localId));
+  const dismissItem = (item) => {
+    if (item.requestId) dismissed.current.add(item.requestId);
+    setQueue(prev => prev.filter(q => q.localId !== item.localId));
   };
 
-  // Subscribe to real-time updates via Supabase
   useEffect(() => {
+    let timer;
     const channel = supabase.channel('upload-queue-changes')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'requests', filter: `owner_id=eq.${owner}` }, (payload) => {
-        const freshRow = payload.new;
-        if (!freshRow || !freshRow.request_id) return;
-
-        setQueue(prev => {
-          let updated = false;
-          
-          const nextQueue = prev.map(item => {
-             if (item.requestId === freshRow.request_id) {
-                 if (freshRow.status !== item.status || (freshRow.status === 'done' && (item.diagCount === 0 && item.procCount === 0))) {
-                    const { diagnoses, procedures } = splitResults(freshRow.results);
-                    updated = true;
-                    return {
-                      ...item,
-                      status: freshRow.status,
-                      error: freshRow.error_message || null,
-                      diagCount: diagnoses.length,
-                      procCount: procedures.length,
-                    };
-                 }
-             }
-             return item;
-          });
-          
-          // Check for brand new items from other tabs/users
-          const existingIds = new Set(prev.map(i => i.requestId));
-          if (!existingIds.has(freshRow.request_id)) {
-            const { diagnoses, procedures } = splitResults(freshRow.results);
-            const newItem = {
-              localId: freshRow.request_id,
-              file: null,
-              name: freshRow.filename || 'Unknown Document',
-              size: 0,
-              status: freshRow.status,
-              requestId: freshRow.request_id,
-              error: freshRow.error_message || null,
-              diagCount: diagnoses.length,
-              procCount: procedures.length,
-            };
-            updated = true;
-            return [newItem, ...nextQueue].sort((a, b) => b.localId.localeCompare(a.localId));
-          }
-          
-          return updated ? nextQueue : prev;
-        });
-      })
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'requests', filter: `owner_id=eq.${owner}` }, () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => setRefresh(n => n+1), 250);
+      }).subscribe();
+    return () => { clearTimeout(timer); supabase.removeChannel(channel); };
   }, [owner]);
 
-  const activeCount = queue.filter((q) => ['uploading', 'pending', 'processing'].includes(q.status)).length;
+  const activeCount = queue.filter((q) => ['uploading', 'pending', 'processing'].includes(q.status) && !q.stalled).length;
 
   return (
     <div className="page-container">
@@ -314,10 +257,12 @@ export default function UploadPage({ owner }) {
         )}
       </div>
 
+      <button className="btn-secondary btn-small" onClick={() => setRefresh(n => n+1)}>Refresh queue</button>
+      {queueError && <p role="alert">{queueError}</p>}
       {queue.length === 0 ? (
         <div className="empty-state upload-empty-state">
           <Stethoscope size={28} />
-          <p>Nothing uploaded yet this session. Add a document above to get started.</p>
+          <p>{queueError ? 'Status unknown' : 'No recent uploads.'}</p>
         </div>
       ) : (
         <div className="upload-queue-list">
@@ -345,13 +290,13 @@ export default function UploadPage({ owner }) {
                 </div>
 
                 <div className={`badge ${meta.cls} upload-queue-badge`}>
-                  <StatusIcon size={12} className={meta.spin ? 'spin' : ''} />
-                  {meta.label}
+                  <StatusIcon size={12} className={meta.spin && !item.stalled ? 'spin' : ''} />
+                  {item.stalled ? 'Interrupted' : meta.label}
                 </div>
 
                 {item.status === 'done' && (
                   <div className="upload-queue-result">
-                    {item.diagCount + item.procCount} code{item.diagCount + item.procCount !== 1 ? 's' : ''} found
+                    {item.count} code{item.count !== 1 ? 's' : ''} found
                   </div>
                 )}
 
@@ -361,12 +306,12 @@ export default function UploadPage({ owner }) {
                       <ArrowUpRight size={16} />
                     </Link>
                   )}
-                  {item.status === 'failed' && (
-                    <button className="icon-btn" type="button" title="Retry" onClick={() => retryItem(item.localId)}>
+                  {(item.status === 'failed' || item.stalled) && (
+                    <button className="icon-btn" type="button" title="Retry" onClick={() => retryItem(item)}>
                       <RotateCw size={15} />
                     </button>
                   )}
-                  <button className="icon-btn" type="button" title="Remove" onClick={() => dismissItem(item.localId)}>
+                  <button className="icon-btn" type="button" title="Remove" onClick={() => dismissItem(item)}>
                     <X size={15} />
                   </button>
                 </div>
