@@ -30,6 +30,9 @@ class Settings:
     ocr_timeout: int = 30
     document_timeout: int = 120
     extraction_workers: int = 2
+    extraction_chars: int = 12000
+    extraction_tokens: int = 4096
+    max_mentions: int = 256
 
 
 settings = Settings()

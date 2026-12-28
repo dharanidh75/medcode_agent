@@ -14,8 +14,9 @@ class SubmitRequest(BaseModel):
 
 
 class Finding(BaseModel):
-    term: Text
-    source_span: Text
+    model_config = ConfigDict(extra="forbid", strict=True)
+    term: Text = Field(max_length=256)
+    source_span: Text = Field(max_length=2000)
 
 
 class Extraction(BaseModel):
@@ -25,6 +26,10 @@ class Extraction(BaseModel):
     symptoms: list[Finding]
     medications: list[Finding]
     negated_findings: list[Finding]
+    uncertain_findings: list[Finding] = Field(default_factory=list)
+    historical_findings: list[Finding] = Field(default_factory=list)
+    family_history: list[Finding] = Field(default_factory=list)
+    planned_findings: list[Finding] = Field(default_factory=list)
 
 
 class Candidate(BaseModel):

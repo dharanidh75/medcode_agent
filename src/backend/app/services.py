@@ -1,24 +1,10 @@
 from dataclasses import asdict
 import logging
 from .errors import ServiceError
+from .extraction import LABELS, mask, validate
+from .prompts import PROMPT_VERSION
 
 log = logging.getLogger(__name__)
-
-
-def evidence_queries(text, extraction):
-    queries = []
-    evidence = []
-    for category in ("diagnoses", "procedures", "symptoms", "medications"):
-        for finding in getattr(extraction, category):
-            if (
-                finding.source_span not in text
-                or finding.term not in finding.source_span
-            ):
-                raise ValueError("Unsupported extraction")
-            query = f"{finding.source_span} (Concept: {finding.term})"
-            queries.append({"concept": query, "category": category})
-            evidence.append(finding)
-    return queries, evidence
 
 
 class CodingService:
@@ -44,34 +30,27 @@ class CodingService:
         try:
             await self.repo.update(rid, status=stage)
             stage = "extraction"
-            extracted = await self.providers.extract(text)
-            queries, evidence = evidence_queries(text, extracted)
-            sources = [
-                document.sources(f.source_span)
-                if document
-                else [{"page": 1, "method": "text"}]
-                for f in evidence
-            ]
-            if any(not matches for matches in sources):
-                raise ValueError("Evidence crosses a page boundary")
-            structured = extracted.model_dump()
+            extracted = await self.providers.extract(mask(text))
+            mentions, structured, held = validate(text, extracted, document)
+            structured["extraction_version"] = PROMPT_VERSION
+            structured["withheld"] = held
+            queries = [{"category": m.category, "concept": m.query} for m in mentions]
             if document:
                 structured["pages"] = [asdict(page) for page in document.pages]
             stage = "retrieval"
             matches = await self.providers.search(queries) if queries else []
             results = []
-            for query, finding, match, refs in zip(
-                queries, evidence, matches, sources, strict=True
-            ):
-                if match.concept != query["concept"]:
+            for mention, match in zip(mentions, matches, strict=True):
+                if match.concept != mention.query:
                     raise ValueError("Mismatched search response")
                 results.append(
                     {
                         **match.model_dump(),
-                        "concept": finding.term,
-                        "source_span": finding.source_span,
-                        "sources": refs,
-                        "category": query["category"],
+                        **mention.finding.model_dump(exclude={"term"}),
+                        "concept": mention.finding.term,
+                        "sources": mention.sources,
+                        "category": mention.category,
+                        "code_system": LABELS[mention.category],
                         "status": "unreviewed",
                         "corrected_code": None,
                     }

@@ -19,12 +19,36 @@ class Providers:
             raise ServiceError(503, "Model unavailable")
 
     async def extract(self, text):
+        merged = {key: [] for key in Extraction.model_fields}
+        limit = self.config.extraction_chars
+        while text:
+            stop = len(text)
+            if stop > limit:
+                stop = max(text.rfind(mark, limit // 2, limit) for mark in ("\n", ". "))
+                if stop < 0:
+                    raise ValueError("No safe extraction boundary")
+                stop += 1
+            chunk, text = text[:stop], text[stop:]
+            if not chunk.strip():
+                continue
+            result = await self._extract_chunk(chunk)
+            for key, items in result.model_dump().items():
+                for item in items:
+                    if item["source_span"] not in chunk:
+                        raise ValueError("Unverified source")
+                merged[key].extend(items)
+            if sum(map(len, merged.values())) > self.config.max_mentions:
+                raise ValueError("Too many mentions")
+        return Extraction.model_validate(merged)
+
+    async def _extract_chunk(self, text):
         response = await self.http.post(
             "https://api.groq.com/openai/v1/chat/completions",
             headers={"Authorization": "Bearer " + self.config.groq_key},
             json={
                 "model": self.config.model,
                 "temperature": 0,
+                "max_completion_tokens": self.config.extraction_tokens,
                 "response_format": {"type": "json_object"},
                 "messages": [
                     {"role": "system", "content": SYSTEM_PROMPT},

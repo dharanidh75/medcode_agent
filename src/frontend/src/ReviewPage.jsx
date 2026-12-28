@@ -134,7 +134,7 @@ export default function ReviewPage() {
         Back to Processed Records
       </Link>
       <h1 className="page-title">Code Review</h1>
-      <p className="page-subtitle">Review and override the AI-suggested ICD-10 codes.</p>
+      <p className="page-subtitle">Verify each suggestion against the source before approval.</p>
       
       <div className="review-container">
         <div className="review-text-panel">
@@ -143,6 +143,18 @@ export default function ReviewPage() {
             <p role="note">OCR was used. Check the extracted text against the original before approving codes.</p>
           )}
           {renderHighlightedText()}
+          {request.structured_text?.withheld?.length > 0 && (
+            <details>
+              <summary>Excluded from code lookup ({request.structured_text.withheld.length})</summary>
+              <ul>{request.structured_text.withheld.map((item, index) => (
+                <li key={index}>
+                  <strong>{item.term}</strong> · {item.reason.replaceAll('_', ' ')}
+                  <div>{item.source_span}</div>
+                  <small>Pages {item.sources.map(source => source.page).join(', ')}</small>
+                </li>
+              ))}</ul>
+            </details>
+          )}
         </div>
         
         <div className="review-codes-panel">
@@ -162,7 +174,7 @@ export default function ReviewPage() {
               <div className="code-card-header">
                 <span className={`code-card-category ${isProcedure ? 'proc' : 'diag'}`}>
                   {isProcedure ? <Scissors size={13} /> : <Stethoscope size={13} />}
-                  {res.category.toUpperCase()}: {res.concept}
+                  {res.code_system || res.category.toUpperCase()} · {res.concept}
                 </span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   {statusBadge}
