@@ -17,3 +17,18 @@ test('draft distinguishes review state and withholds flagged suggestions', () =>
   assert.match(draft,/corrected: EDIT/);
   assert.doesNotMatch(draft,/FLAG|Final Code/);
 });
+
+import { decisions, progress } from '../src/review.mjs';
+
+test('only confirmed decisions are submitted without source text or stale edits', () => {
+  const original = {concept:'sample', matched_code:'TEST', status:'flagged', corrected_code:'OLD', source_span:'private'};
+  assert.deepEqual(decisions([original]), [{concept:'sample',matched_code:'TEST',status:'flagged',corrected_code:null}]);
+  assert.equal(original.corrected_code, 'OLD');
+});
+
+test('empty and partial reviews stay open', () => {
+  assert.equal(progress([]).complete, false);
+  const rows = [{status:'approved'}, {status:'corrected'}];
+  assert.equal(progress(rows).complete, true);
+  assert.deepEqual(progress([...rows,{status:'flagged'},{}]), {resolved:2,flagged:1,complete:false});
+});

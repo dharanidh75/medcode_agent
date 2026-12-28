@@ -1,62 +1,64 @@
-import { highlightParts, draftCodes } from './review.mjs';
+import { highlightParts, draftCodes, decisions, progress } from './review.mjs';
 import { apiFetch } from './api.js';
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { supabase } from './supabaseClient';
-import { ArrowLeft, Stethoscope, Scissors, Copy, Check, Edit2, Flag, Undo2 } from 'lucide-react';
+import { ArrowLeft, Stethoscope, Scissors, Copy, Check } from 'lucide-react';
+
+import ReviewHistory from './ReviewHistory';
 
 export default function ReviewPage() {
   const { requestId } = useParams();
+  return <Review key={requestId} requestId={requestId} />;
+}
+
+function Review({ requestId }) {
   const navigate = useNavigate();
   
   const [request, setRequest] = useState(null);
   const [localResults, setLocalResults] = useState([]);
-  const [isEditing, setIsEditing] = useState({});
+  const [editor, setEditor] = useState(null);
+  const [stale, setStale] = useState(false);
+  const {resolved, flagged, complete} = progress(localResults);
+  const dirty = editor !== null || localResults !== request?.results && localResults.length > 0;
+
+  useEffect(() => {
+    if (!dirty || saving) return;
+    const warn = event => { event.preventDefault(); event.returnValue = true; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty, saving]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    const fetchRequest = async () => {
-      try {
-        const response = await apiFetch(`/requests/${requestId}`);
-        if (!response.ok) throw new Error('Request not found');
-        
-        const data = await response.json();
+    let active = true;
+    apiFetch('/requests/' + requestId)
+      .then(response => response.ok ? response.json() : Promise.reject())
+      .then(data => {
+        if (!active) return;
         setRequest(data);
-        if (data.results) {
-          setLocalResults(data.results);
-        }
-      } catch (err) {
-        console.error("Error fetching request:", err);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchRequest();
-
-    const channel = supabase.channel(`review-changes-${requestId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'requests', filter: `request_id=eq.${requestId}` }, (payload) => {
-        const freshRow = payload.new;
-        if (!freshRow) return;
-        if (freshRow.review_version > 0) {
-          setSaveError('This review has changed. Reload before saving.');
-          return;
-        }
-        
-        setRequest(freshRow);
-        if (freshRow.results) {
-          // If we receive a backend update, override local state to stay synced
-          setLocalResults(freshRow.results);
-        }
+        setLocalResults(data.results || []);
       })
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
+      .catch(() => { if (active) setSaveError('Unable to load review. Please retry.'); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, [requestId]);
+
+  useEffect(() => {
+    if (!request) return;
+    const channel = supabase.channel('review-changes-' + requestId)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'requests', filter: 'request_id=eq.' + requestId }, ({new: row}) => {
+        if (row.review_version > request.review_version) setStale(true);
+        else if (request.status !== 'done' && row.status !== request.status) {
+          setRequest(row);
+          setLocalResults(row.results || []);
+        }
+      }).subscribe();
+    return () => { supabase.removeChannel(channel); };
+  }, [request, requestId]);
 
   const handleSave = async () => {
     setSaving(true);
@@ -66,43 +68,31 @@ export default function ReviewPage() {
       const response = await apiFetch(`/requests/${requestId}/corrections`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Review-Version': String(request.review_version) },
-        body: JSON.stringify(localResults)
+        body: JSON.stringify(decisions(localResults))
       });
       
-      if (response.status === 409) throw new Error('This review has changed. Reload before saving.');
+      if (response.status === 409) {
+        setStale(true);
+        setSaving(false);
+        return;
+      }
+      if (response.status === 422) throw new Error('Check evidence and replacement code formats. Use Approve for an unchanged code.');
       if (!response.ok) throw new Error('Failed to save');
       
-      // Navigate immediately without the blocking alert
+
       navigate('/processed');
     } catch (err) {
-      setSaveError(err.message);
+      setSaveError(err.message || 'Save failed. Try again.');
       setSaving(false);
     }
   };
 
-  const handleFlag = (index) => {
-    setLocalResults(prev => prev.map((r, idx) => idx === index ? { ...r, status: 'flagged' } : r));
-  };
-
-  const handleUndo = (index) => {
-    setLocalResults(prev => prev.map((r, idx) => idx === index ? { ...r, status: 'unreviewed', corrected_code: null } : r));
-    setIsEditing(prev => ({...prev, [index]: false}));
-  };
-
-  const handleEditStart = (index) => {
-    setIsEditing(prev => ({...prev, [index]: true}));
-    setLocalResults(prev => prev.map((r, idx) => {
-      if (idx === index && r.status === 'unreviewed') {
-        return { ...r, status: 'flagged' };
-      }
-      return r;
-    }));
-  };
-
-  const handleCorrectionChange = (index, value) => {
-    // Atomic update: sets both corrected_code and status in the exact same state mutation
-    setLocalResults(prev => prev.map((r, idx) => idx === index ? { ...r, corrected_code: value, status: 'corrected' } : r));
-  };
+  function decide(index, status, code = null) {
+    setLocalResults(rows => rows.map((row, i) => i !== index ? row :
+      { ...row, status, corrected_code: code }));
+    setEditor(null);
+    setSaveError(null);
+  }
 
   const handleCopyAll = () => {
     if (!localResults.length) return;
@@ -125,17 +115,25 @@ export default function ReviewPage() {
   };
 
   if (loading) return <div className="page-container"><p>Loading request details...</p></div>;
-  if (!request) return <div className="page-container"><p>Request not found.</p></div>;
+  if (!request) return <div className="page-container"><p>{saveError}</p></div>;
 
   return (
     <div className="page-container" style={{ maxWidth: '1200px' }}>
-      <Link to="/processed" className="back-link">
+      <Link to="/processed" className="back-link" onClick={event => {
+        if (dirty && !window.confirm('Discard unsaved decisions?')) event.preventDefault();
+      }}>
         <ArrowLeft size={15} />
         Back to Processed Records
       </Link>
       <h1 className="page-title">Code Review</h1>
       <p className="page-subtitle">Verify each suggestion against the source before approval.</p>
       
+      <p role="status">{resolved} of {localResults.length} suggestions reviewed · {flagged} flagged · Revision {request.review_version}</p>
+      {request.review_version > 0 && <ReviewHistory requestId={requestId} />}
+      {stale && <p role="alert">A newer review exists. Your draft is still here.
+        <button className="btn-secondary" onClick={() => window.location.reload()}>Reload saved review</button>
+      </p>}
+      {!localResults.length && <p>{request.status === 'done' ? 'No suggestions available for review.' : 'Request status: ' + request.status}</p>}
       <div className="review-container">
         <div className="review-text-panel">
           <div className="form-group-title" style={{textAlign: 'left', marginBottom: '1.5rem'}}>Extracted Discharge Summary</div>
@@ -161,13 +159,9 @@ export default function ReviewPage() {
           {localResults.map((res, i) => {
             const isProcedure = (res.category || '').toLowerCase().startsWith('proc');
             
-            // Badge style derived purely from status
-            let statusBadge = null;
-            if (res.status === 'flagged') {
-              statusBadge = <span style={{ fontSize: '0.75rem', color: '#e11d48', fontWeight: '600', backgroundColor: '#ffe4e6', padding: '2px 6px', borderRadius: '4px' }}>Flagged Wrong</span>;
-            } else if (res.status === 'corrected') {
-              statusBadge = <span style={{ fontSize: '0.75rem', color: '#059669', fontWeight: '600', backgroundColor: '#d1fae5', padding: '2px 6px', borderRadius: '4px' }}>Manual Entry</span>;
-            }
+            const alternatives = (res.candidates || []).filter(c => c.code !== res.matched_code);
+            const supported = Boolean(res.source_span?.trim());
+            const statusBadge = <strong>{res.status || 'unreviewed'}</strong>;
 
             return (
             <div key={i} className="code-card">
@@ -197,79 +191,34 @@ export default function ReviewPage() {
                 <strong>AI Description:</strong> {res.matched_description}
               </div>
               
-              <div className="correction-input">
-                <label style={{fontSize: '0.85rem', fontWeight: 600}}>Final Code:</label>
-                
-                {isEditing[i] ? (
-                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                    <input 
-                      type="text" 
-                      value={res.corrected_code || ''} 
-                      onChange={(e) => handleCorrectionChange(i, e.target.value)}
-                      autoFocus
-                    />
-                    <button 
-                      className="btn-secondary btn-small" 
-                      style={{ padding: '0.3rem 0.5rem', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '4px' }}
-                      onClick={() => handleUndo(i)}
-                      type="button"
-                      title="Undo changes and close editor"
-                    >
-                      <Undo2 size={12} />
-                      Undo
-                    </button>
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    <span style={{ padding: '0.4rem 0.5rem', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '4px', minWidth: '100px' }}>
-                      {res.status === 'corrected' ? res.corrected_code : res.matched_code}
-                    </span>
-                    
-                    {res.status === 'approved' && <button type="button" className="btn-secondary btn-small" onClick={() => handleUndo(i)}>Undo approval</button>}
-                    {res.status === 'unreviewed' && (
-                      <button type="button" className="btn-secondary btn-small"
-                        onClick={() => setLocalResults(rows => rows.map((row, index) =>
-                          index === i ? { ...row, status: 'approved' } : row))}>Approve</button>
-                    )}
-                    {res.status === 'unreviewed' && (
-                      <button 
-                        className="btn-secondary btn-small" 
-                        style={{ padding: '0.3rem 0.5rem', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '4px' }}
-                        onClick={() => handleFlag(i)}
-                        type="button"
-                        title="Flag as wrong without providing a replacement yet"
-                      >
-                        <Flag size={12} />
-                        Flag
-                      </button>
-                    )}
-                    
-                    <button 
-                      className="btn-secondary btn-small" 
-                      style={{ padding: '0.3rem 0.5rem', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '4px' }}
-                      onClick={() => handleEditStart(i)}
-                      type="button"
-                      title="Edit code"
-                    >
-                      <Edit2 size={12} />
-                      Edit
-                    </button>
-                    
-                    {(res.status === 'flagged' || res.status === 'corrected') && (
-                      <button 
-                        className="btn-secondary btn-small" 
-                        style={{ padding: '0.3rem 0.5rem', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '4px' }}
-                        onClick={() => handleUndo(i)}
-                        type="button"
-                        title="Undo changes and revert to unreviewed"
-                      >
-                        <Undo2 size={12} />
-                        Undo
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
+              {res.status === 'corrected' && <p>Reviewer replacement · <strong>{res.corrected_code}</strong></p>}
+              {!supported && <p>Missing source evidence. Flag for review.</p>}
+              <fieldset disabled={saving || (editor !== null && editor.index !== i)}
+                style={{border:0, padding:0, display:'flex', flexWrap:'wrap', gap:'0.5rem'}}>
+                {editor?.index === i ? <>
+                  <label>Replacement code
+                    <input autoFocus maxLength={64} value={editor.value}
+                      onChange={e => setEditor({index:i, value:e.target.value})} />
+                  </label>
+                  {alternatives.map(c => <button key={c.code} className="btn-secondary btn-small"
+                    onClick={() => setEditor({index:i, value:c.code})}>{c.code} · {c.description}</button>)}
+                  <small>Verify the code and evidence before applying. Format checks cannot confirm clinical accuracy.</small>
+                  <button className="btn-primary btn-small" disabled={!editor.value.trim()}
+                    onClick={() => decide(i, 'corrected', editor.value.trim().toUpperCase())}>Apply correction</button>
+                  <button className="btn-secondary btn-small" onClick={() => setEditor(null)}>Cancel</button>
+                </> : <>
+                  {supported && res.status !== 'approved' && <button className="btn-secondary btn-small"
+                    onClick={() => decide(i, 'approved')}>Approve original</button>}
+                  {supported && <button className="btn-secondary btn-small"
+                    onClick={() => setEditor({index:i, value:res.corrected_code || ''})}>Correct</button>}
+                  {res.status !== 'flagged' && <button className="btn-secondary btn-small"
+                    onClick={() => decide(i, 'flagged')}>Flag</button>}
+                  {res.status !== 'unreviewed' && <button className="btn-secondary btn-small"
+                    onClick={() => decide(i, 'unreviewed')}>Reopen</button>}
+                  {res !== request.results[i] && <button className="btn-secondary btn-small"
+                    onClick={() => setLocalResults(rows => rows.map((r,j) => i === j ? request.results[i] : r))}>Restore saved</button>}
+                </>}
+              </fieldset>
             </div>
             );
           })}
@@ -287,8 +236,8 @@ export default function ReviewPage() {
           {copied ? <Check size={16} /> : <Copy size={16} />}
           {copied ? 'Copied!' : 'Copy Review Draft'}
         </button>
-        <button className="btn-primary" onClick={handleSave} disabled={saving}>
-          {saving ? 'Saving...' : 'Save Review'}
+        <button className="btn-primary" onClick={handleSave} disabled={saving || stale || !!editor || !dirty || request.status !== 'done'}>
+          {saving ? 'Saving...' : complete ? 'Save completed review' : 'Save partial review'}
         </button>
       </div>
     </div>

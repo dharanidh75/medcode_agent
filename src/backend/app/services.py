@@ -1,3 +1,4 @@
+import re
 from dataclasses import asdict
 import logging
 from .errors import ServiceError
@@ -5,6 +6,30 @@ from .extraction import LABELS, mask, validate
 from .prompts import PROMPT_VERSION
 
 log = logging.getLogger(__name__)
+
+
+# Format checks only. A human must verify membership and relevance.
+CODE_FORMATS = {
+    "ICD-10-CM": r"[A-Z][0-9][A-Z0-9](?:[.]?[A-Z0-9]{1,4})?",
+    "ICD-10-PCS": r"[0-9A-HJ-NP-Z]{7}",
+    "RxNorm": r"[1-9][0-9]*",
+}
+
+
+def correction(row, item):
+    if item.status != "corrected":
+        return None
+    code = (item.corrected_code or "").upper()
+    pattern = CODE_FORMATS.get(row.get("code_system"), r"[A-Z0-9]+(?:[.-][A-Z0-9]+)*")
+    if not code.isascii() or not re.fullmatch(pattern, code):
+        raise ServiceError(
+            422, "Check the correction format for the suggested code system"
+        )
+    if code.replace(".", "") == row["matched_code"].upper().replace(".", ""):
+        raise ServiceError(
+            422, "Approve the original suggestion or enter a different code"
+        )
+    return code
 
 
 class CodingService:
@@ -100,12 +125,15 @@ class CodingService:
             except Exception as error:
                 log.error("failure_record_failed type=%s", type(error).__name__)
 
+    async def history(self, rid, before, limit):
+        return await self.repo.history(rid, before, limit)
+
     async def review(self, rid, payload, review_version=None):
         current = await self.repo.get(rid)
         version = current["review_version"]
         if review_version is not None and review_version != version:
             raise ServiceError(409, "Review changed. Reload before saving")
-        rows = current.get("results") or []
+        rows = [dict(row) for row in current.get("results") or []]
         if current["status"] != "done" or len(rows) != len(payload):
             raise ServiceError(409, "Reload the completed request")
         corrections = []
@@ -115,9 +143,19 @@ class CodingService:
                 or item.matched_code != row["matched_code"]
             ):
                 raise ServiceError(409, "Review does not match original suggestions")
-            code = item.corrected_code if item.status == "corrected" else None
-            if item.status == "corrected" and not code:
-                raise ServiceError(422, "Enter a correction")
+            if (
+                item.status in ("approved", "corrected")
+                and not (row.get("source_span") or "").strip()
+            ):
+                raise ServiceError(422, "Missing source evidence. Flag this suggestion")
+            if (row.get("status"), row.get("corrected_code")) == (
+                item.status,
+                item.corrected_code,
+            ):
+                continue
+            code = correction(row, item)
+            if row.get("status") == item.status and row.get("corrected_code") == code:
+                continue
             row.update(status=item.status, corrected_code=code)
             if item.status in ("flagged", "corrected"):
                 corrections.append(

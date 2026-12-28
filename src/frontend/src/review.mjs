@@ -22,3 +22,16 @@ export function draftCodes(results) {
   });
   return ['REVIEW DRAFT', ...lines].join('\n---\n');
 }
+
+export function decisions(rows) {
+  return rows.map(({concept, matched_code, status, corrected_code}) => ({
+    concept, matched_code, status: status || 'unreviewed',
+    corrected_code: status === 'corrected' ? corrected_code : null
+  }));
+}
+
+export function progress(rows) {
+  const resolved = rows.filter(r => ['approved', 'corrected'].includes(r.status)).length;
+  const flagged = rows.filter(r => r.status === 'flagged').length;
+  return { resolved, flagged, complete: rows.length > 0 && resolved === rows.length };
+}

@@ -78,3 +78,14 @@ class RequestRepository:
         if count == -1:
             raise ServiceError(409, "Review changed. Reload before saving")
         return count
+
+    async def history(self, rid, before, limit):
+        params = {
+            "request_id": f"eq.{rid}",
+            "select": "review_version,recorded_at,decisions",
+            "order": "review_version.desc",
+            "limit": limit,
+        }
+        if before is not None:
+            params["review_version"] = f"lt.{before}"
+        return await self._call("GET", "medcode_reviews", params)

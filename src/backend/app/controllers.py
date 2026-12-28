@@ -81,3 +81,13 @@ async def save_corrections(
     review_version: int | None = Header(None, alias="X-Review-Version", ge=0),
 ):
     return await coding.review(request_id, payload, review_version)
+
+
+@router.get("/requests/{request_id}/reviews")
+async def review_history(
+    request_id: str,
+    coding: Service,
+    before: int | None = Query(None, ge=1),
+    limit: int = Query(10, ge=1, le=50),
+):
+    return await coding.history(request_id, before, limit)
